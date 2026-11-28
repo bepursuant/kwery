@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Kwery/Kwery.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Kwery.Tests/Kwery.Tests.csproj" />
+  </Folder>
+</Solution>

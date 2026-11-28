@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kwery</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; color: #222; background: #f5f6f8; }
+  header { background: #1f3a5f; color: #fff; padding: .7rem 1.5rem; display: flex; justify-content: space-between; }
+  header a { color: #fff; font-weight: 600; font-size: 1.1rem; text-decoration: none; }
+  main { padding: 1.5rem; max-width: 1200px; margin: auto; }
+  table { border-collapse: collapse; background: #fff; width: 100%; }
+  th, td { text-align: left; padding: .4rem .7rem; border-bottom: 1px solid #e3e6ea; white-space: nowrap; }
+  th { background: #eef1f5; }
+  td.desc { white-space: normal; color: #555; }
+  .scroll { overflow: auto; max-height: 60vh; }
+  form { background: #fff; padding: 1rem; margin: 1rem 0; display: grid; grid-template-columns: max-content 1fr; gap: .5rem 1rem; align-items: center; }
+  form small { color: #777; }
+  input { padding: .3rem; font: inherit; width: 22rem; max-width: 100%; }
+  button { padding: .4rem 1.4rem; font: inherit; background: #1f3a5f; color: #fff; border: 0; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  progress { width: 100%; height: 1rem; }
+  .err { color: #b00020; white-space: pre-wrap; }
+  .muted { color: #777; }
+</style>
+<header><a href="#/">kwery</a><span id="who"></span></header>
+<main id="app"></main>
+<script>
+const app = document.getElementById("app");
+const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const ms = n => n == null ? "" : n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(1)} s`;
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `${r.status} ${r.statusText}`);
+  return r;
+}
+
+function table(cols, rows) {
+  const t = h("table", {}, h("thead", {}, h("tr", {}, ...cols.map(c => h("th", { textContent: c })))));
+  t.append(h("tbody", {}, ...rows.map(r => h("tr", {}, ...r.map(v => h("td", { textContent: v ?? "NULL", className: v == null ? "muted" : "" }))))));
+  return h("div", { className: "scroll" }, t);
+}
+
+async function list() {
+  const qs = await (await api("/api/queries")).json();
+  if (!qs.length) return app.replaceChildren(h("p", { textContent: "No .sql files found in the query directory." }));
+  const t = h("table", {}, h("thead", {}, h("tr", {}, ...["Name", "Description", "Runs", "Average"].map(c => h("th", { textContent: c })))),
+    h("tbody", {}, ...qs.map(q => h("tr", {},
+      h("td", {}, h("a", { href: `#/q/${encodeURIComponent(q.id)}`, textContent: q.name })),
+      h("td", { className: "desc", textContent: q.description }),
+      h("td", { textContent: q.runs }), h("td", { textContent: ms(q.averageMs) })))));
+  app.replaceChildren(h("h2", { textContent: "Queries" }), t);
+}
+
+async function detail(id) {
+  const q = await (await api(`/api/queries/${id}`)).json();
+  const inputs = q.parameters.map(p => h("input", { value: p.value, name: p.name }));
+  const run = h("button", { textContent: "Run" });
+  const status = h("div"), out = h("div");
+  const form = h("form", {}, ...q.parameters.flatMap((p, i) =>
+    [h("label", {}, `@${p.name} `, h("small", { textContent: p.type })), inputs[i]]), h("span"), run);
+  const stats = q.stats;
+  app.replaceChildren(h("a", { href: "#/", textContent: "< All queries" }), h("h2", { textContent: q.name }),
+    h("p", { className: "muted", textContent: q.description }), form, status, out,
+    ...(stats ? [h("h3", { textContent: `History: ${stats.executionCount} runs, average ${ms(stats.averageMs)}` }),
+      h("p", { className: "muted", textContent: `Columns: ${stats.columns.join(", ")}` }),
+      table(["When", "User", "Time", "Rows", "Error"], [...stats.runs].reverse().map(r =>
+        [new Date(r.at).toLocaleString(), r.user, ms(r.ms), r.rows, r.error ?? ""]))] : []));
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    run.disabled = true; out.replaceChildren();
+    const bar = h("progress"), text = h("div", { className: "muted", textContent: "Starting..." });
+    status.replaceChildren(bar, text);
+    try {
+      const res = await api(`/api/queries/${id}/run`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(inputs.map(i => [i.name, i.value]))) });
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n"); buf = lines.pop();
+        for (const line of lines.filter(Boolean)) {
+          const m = JSON.parse(line);
+          if (m.t === "progress") {
+            if (m.estimate) { bar.max = 100; bar.value = Math.min(95, 100 * m.ms / m.estimate); } else bar.removeAttribute("value");
+            text.textContent = `Running ${ms(m.ms)}, ${m.rows} rows read` + (m.estimate ? ` (usually ${ms(m.estimate)})` : "");
+          } else if (m.t === "done") {
+            status.replaceChildren(h("div", { className: "muted", textContent: `Finished in ${ms(m.ms)}: ${m.rows.length} rows` + (m.truncated ? ` (stopped at the ${m.maxRows} row limit)` : "") }));
+            out.replaceChildren(m.columns.length ? table(m.columns, m.rows) : h("p", { textContent: "The query returned no result set." }));
+          } else if (m.t === "error") {
+            status.replaceChildren(h("div", { className: "err", textContent: m.message }));
+          }
+        }
+      }
+    } catch (err) {
+      status.replaceChildren(h("div", { className: "err", textContent: err.message }));
+    }
+    run.disabled = false;
+  };
+}
+
+async function route() {
+  const m = location.hash.match(/^#\/q\/(.+)$/);
+  try { await (m ? detail(m[1]) : list()); }
+  catch (err) { app.replaceChildren(h("p", { className: "err", textContent: err.message })); }
+}
+addEventListener("hashchange", route);
+api("/api/me").then(r => r.json()).then(me => document.getElementById("who").textContent = me.name);
+route();
+</script>
