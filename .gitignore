@@ -1,0 +1,5 @@
+bin/
+obj/
+history.json
+*.user
+.vs/
